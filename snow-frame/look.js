@@ -71,7 +71,7 @@ export function drawMirrored(ctx, video) {
   ctx.restore();
 }
 
-// 네모 안의 크리스마스: 필름 색감, 눈, 글씨
+// 네모 안의 크리스마스: 필름 분위기, 눈, 글씨
 export function drawChristmas(ctx, { video, film, snow, corners, now }) {
   const box = boxOf(corners);
   ctx.save();
@@ -79,33 +79,9 @@ export function drawChristmas(ctx, { video, film, snow, corners, now }) {
   const picture = film.render(video, box, now);
   if (picture) ctx.drawImage(picture, 0, 0);
   else drawMirrored(ctx, video);
-  snow.draw(ctx, video.videoWidth, video.videoHeight, boundsOf(corners), film.faces.spots);
-  drawGlitter(ctx, film.faces.glitter, now);
+  snow.draw(ctx, video.videoWidth, video.videoHeight, boundsOf(corners));
   drawLettering(ctx, box);
   ctx.restore();
-}
-
-// 눈 밑에 뿌린 작은 반짝이. 저마다 다른 박자로 깜빡입니다.
-function drawGlitter(ctx, places, now) {
-  const alpha = ctx.globalAlpha;
-  ctx.fillStyle = '#fff';
-  places.forEach(({ x, y, size, tilt }, place) => {
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(tilt);
-    for (let i = 0; i < 9; i++) {
-      // 난수 대신 번호로 자리를 정해서, 얼굴이 움직여도 같은 곳에 붙어 있습니다.
-      const across = Math.sin(i * 12.9 + place * 4.1) * 0.07;
-      const down = Math.sin(i * 7.3 + place * 2.7) * 0.03;
-      const twinkle = 0.5 + 0.5 * Math.sin(now / 260 + i * 2.1 + place);
-      ctx.globalAlpha = alpha * (0.15 + 0.75 * twinkle ** 3);
-      ctx.beginPath();
-      ctx.arc(across * size, down * size, size * (0.0018 + 0.0012 * (i % 3)), 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-  });
-  ctx.globalAlpha = alpha;
 }
 
 function drawLettering(ctx, box) {

@@ -5,10 +5,7 @@ import { Snow } from './snow.js';
 import { Studio } from './studio.js';
 
 const VISION_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0';
-const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models';
-const HAND_MODEL = `${MODEL_URL}/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`;
-const FACE_MODEL = `${MODEL_URL}/face_landmarker/face_landmarker/float16/1/face_landmarker.task`;
-const FACE_EVERY = 3;     // 얼굴은 손보다 천천히 움직이므로 세 장면에 한 번만 찾습니다.
+const HAND_MODEL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 
 const video = document.querySelector('#webcam');
 const canvas = document.querySelector('#stage');
@@ -24,7 +21,6 @@ const photos = new Photos();
 const studio = new Studio({
   onShoot: (corners) => {
     const now = performance.now();
-    findFaces(now);
     photos.shoot(corners, Math.max(1, view.scale), (ctx) => {
       drawChristmas(ctx, { video, film, snow, corners, now });
     });
@@ -32,12 +28,9 @@ const studio = new Studio({
   onDiscard: () => photos.discardLast(),
 });
 let handFinder = null;
-let faceFinder = null;
-let sceneCount = 0;
-let lastFaceTime = 0;
 let hands = [];
 let view = { x: 0, y: 0, scale: 1 };
-let showHands = false;    // D 키로 손 점과 속도 표시를 켜고 끕니다.
+let showHands = false;    // D 키나 안내 글을 눌러 손 점과 속도 표시를 켜고 끕니다.
 let lastVideoTime = -1;
 let lastDraw = 0;
 let frameTime = 16;       // 화면 한 장을 그리는 데 걸리는 평균 시간(밀리초)
@@ -47,16 +40,28 @@ startButton.addEventListener('click', start);
 window.addEventListener('resize', fitCanvas);
 
 window.addEventListener('keydown', (event) => {
-  if (event.code === 'KeyD' && !event.repeat) showHands = !showHands;
+  if (event.code === 'KeyD' && !event.repeat) toggleHands();
 });
+
+// 휴대폰에는 D 키가 없으므로 아래쪽 안내 글을 눌러도 됩니다.
+statusText.addEventListener('click', toggleHands);
+
+// 다른 앱에 다녀오면 화면 켜짐 유지가 풀리므로 다시 요청합니다.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && intro.hidden) keepAwake();
+});
+
+function toggleHands() {
+  showHands = !showHands;
+}
 
 async function start() {
   startButton.disabled = true;
   try {
-    message.textContent = '웹캠을 켜는 중이에요. 브라우저가 물어보면 허용을 눌러 주세요.';
+    message.textContent = '카메라를 켜는 중이에요. 브라우저가 물어보면 허용을 눌러 주세요.';
     await openWebcam();
-    message.textContent = '손과 얼굴을 찾는 AI를 불러오는 중이에요. 처음에는 조금 걸려요.';
-    if (!handFinder) await loadFinders();
+    message.textContent = '손을 찾는 AI를 불러오는 중이에요. 처음에는 조금 걸려요.';
+    handFinder ??= await loadHandFinder();
     await loadLettering();
   } catch (error) {
     console.error(error);
@@ -69,6 +74,7 @@ async function start() {
   }
 
   intro.hidden = true;
+  keepAwake();
   statusText.hidden = false;
   fitCanvas();
   lastDraw = performance.now();
@@ -84,46 +90,45 @@ async function openWebcam() {
   await video.play();
 }
 
-async function loadFinders() {
-  const { FilesetResolver, HandLandmarker, FaceLandmarker } = await import(`${VISION_URL}/vision_bundle.mjs`);
+async function loadHandFinder() {
+  const { FilesetResolver, HandLandmarker } = await import(`${VISION_URL}/vision_bundle.mjs`);
   const files = await FilesetResolver.forVisionTasks(`${VISION_URL}/wasm`);
-
-  // 그래픽 카드로 먼저 시도하고, 안 되면 CPU로 실행합니다.
-  const create = async (Finder, model, options) => {
-    const load = (delegate) => Finder.createFromOptions(files, {
-      baseOptions: { modelAssetPath: model, delegate },
-      runningMode: 'VIDEO',
-      ...options,
-    });
-    try {
-      return await load('GPU');
-    } catch (error) {
-      console.warn('그래픽 카드를 쓸 수 없어 CPU로 실행합니다.', error);
-      return load('CPU');
-    }
-  };
-
-  const hand = await create(HandLandmarker, HAND_MODEL, { numHands: 2 });
+  const create = (delegate) => HandLandmarker.createFromOptions(files, {
+    baseOptions: { modelAssetPath: HAND_MODEL, delegate },
+    runningMode: 'VIDEO',
+    numHands: 2,
+  });
   try {
-    faceFinder = await create(FaceLandmarker, FACE_MODEL, { numFaces: 3 });
+    return await create('GPU');
   } catch (error) {
-    // 얼굴 보정이 없어도 나머지는 즐길 수 있으므로 멈추지 않습니다.
-    console.warn('얼굴 보정 없이 실행합니다.', error);
+    console.warn('그래픽 카드를 쓸 수 없어 CPU로 실행합니다.', error);
+    return create('CPU');
   }
-  handFinder = hand;
+}
+
+// 손을 대지 않고 노는 작품이라, 휴대폰 화면이 저절로 꺼지지 않게 합니다.
+async function keepAwake() {
+  try {
+    await navigator.wakeLock?.request('screen');
+  } catch (error) {
+    console.warn('화면 켜짐 유지를 쓸 수 없습니다.', error);
+  }
 }
 
 function explain(error) {
   if (error.message === 'insecure-page') {
-    return '이 주소에서는 웹캠을 쓸 수 없어요. VS Code의 Live Server로 열어 주세요.';
+    // https인데도 막혔다면 카카오톡 같은 앱 안의 브라우저일 가능성이 큽니다.
+    return window.isSecureContext
+      ? '이 앱 안에서는 카메라를 쓸 수 없어요. 링크를 복사해서 Safari나 Chrome에서 열어 주세요.'
+      : '이 주소에서는 카메라를 쓸 수 없어요. https로 시작하는 주소나 VS Code의 Live Server로 열어 주세요.';
   }
   switch (error.name) {
     case 'NotAllowedError':
-      return '웹캠이 차단되어 있어요. 주소창 왼쪽 아이콘에서 카메라를 허용한 뒤 다시 시도해 주세요.';
+      return '카메라가 차단되어 있어요. 주소창 옆 설정에서 카메라를 허용한 뒤 다시 시도해 주세요.';
     case 'NotFoundError':
-      return '웹캠을 찾지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.';
+      return '카메라를 찾지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.';
     case 'NotReadableError':
-      return '웹캠을 켤 수 없어요. Zoom처럼 웹캠을 쓰는 다른 프로그램을 끄고 다시 시도해 주세요.';
+      return '카메라를 켤 수 없어요. Zoom처럼 카메라를 쓰는 다른 프로그램을 끄고 다시 시도해 주세요.';
     default:
       return 'AI를 불러오지 못했어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.';
   }
@@ -155,7 +160,6 @@ function loop(now) {
   // 웹캠에 새 장면이 들어왔을 때만 손을 찾습니다.
   if (video.currentTime !== lastVideoTime) {
     lastVideoTime = video.currentTime;
-    sceneCount++;
     const result = handFinder.detectForVideo(video, now);
     // 0~1로 나오는 좌표를 거울처럼 뒤집어 영상 픽셀 좌표로 바꿉니다.
     hands = result.landmarks.map((hand) => hand.map((p) => ({
@@ -163,7 +167,6 @@ function loop(now) {
       y: p.y * video.videoHeight,
     })));
     studio.observe(hands, result.worldLandmarks, now);
-    if (studio.tracker.corners && sceneCount % FACE_EVERY === 0) findFaces(now);
   }
   // 탭을 바꿨다 돌아오면 elapsed가 아주 커지므로 제한합니다.
   const dt = Math.min(elapsed, 100);
@@ -173,18 +176,6 @@ function loop(now) {
 
   draw(now);
   showStatus(now);
-}
-
-// 얼굴의 점 478개를 찾아 필름 효과에 알려 줍니다.
-function findFaces(now) {
-  // MediaPipe는 시간이 항상 커져야 해서, 같은 순간에 두 번 찾지 않습니다.
-  if (!faceFinder || now <= lastFaceTime) return;
-  lastFaceTime = now;
-  const { faceLandmarks } = faceFinder.detectForVideo(video, now);
-  film.setFaces(faceLandmarks.map((face) => face.map((p) => ({
-    x: (1 - p.x) * video.videoWidth,
-    y: p.y * video.videoHeight,
-  }))), video);
 }
 
 function draw(now) {

@@ -23,7 +23,7 @@ export class Snow {
       x: Math.random(),
       y: Math.random(),
       speed: FALL_SPEED * (0.35 + 0.65 * depth),
-      size: 0.0035 + 0.014 * depth,          // 화면 높이의 비율
+      size: 0.0035 + 0.014 * depth,          // 화면 짧은 변의 비율
       alpha: 0.55 + 0.45 * depth,
       sprite: this.dot,
       swaySpeed: 0.5 + Math.random(),
@@ -53,22 +53,16 @@ export class Snow {
   }
 
   // bounds { left, top, right, bottom } 근처의 눈만 그립니다.
-  // faces { x, y, radius } 앞의 눈은 흐리게 그려서 얼굴을 가리지 않게 합니다.
-  draw(ctx, width, height, bounds, faces) {
+  draw(ctx, width, height, bounds) {
     const alpha = ctx.globalAlpha;
     for (const flake of this.flakes) {
       const sway = Math.sin(this.time * flake.swaySpeed + flake.swayStart) * SWAY;
-      const size = flake.size * height;
+      const size = flake.size * Math.min(width, height);
       const x = (flake.x + sway) * width;
       const y = flake.y * height;
       if (x - size > bounds.right || x + size < bounds.left) continue;
       if (y - size > bounds.bottom || y + size < bounds.top) continue;
-      let clear = 1;
-      for (const face of faces) {
-        const away = Math.hypot(x - face.x, y - face.y) / face.radius;
-        clear = Math.min(clear, Math.max(0.15, (away - 0.7) / 0.3));
-      }
-      ctx.globalAlpha = alpha * flake.alpha * clear;
+      ctx.globalAlpha = alpha * flake.alpha;
       ctx.drawImage(flake.sprite, x - size / 2, y - size / 2, size, size);
     }
     ctx.globalAlpha = alpha;
