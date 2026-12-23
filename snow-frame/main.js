@@ -181,7 +181,7 @@ function drawFrame() {
 function showStatus() {
   let text;
   if (tracker.active) text = '네모를 찾았어요!';
-  else if (hands.length === 2) text = '엄지와 검지를 ㄱ, ㄴ 모양으로 펴서 서로 마주 보게 해 주세요';
+  else if (hands.length === 2) text = '양손의 엄지와 검지를 벌려 서로 마주 보게 해 주세요';
   else if (hands.length === 1) text = '한 손이 보여요. 다른 손도 보여 주세요';
   else text = '두 손을 화면에 보여 주세요';
   if (showHands) text += ` · 초당 ${Math.round(1000 / frameTime)}장`;

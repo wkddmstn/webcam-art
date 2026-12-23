@@ -12,11 +12,13 @@ const PINKY_BASE = 17;
 const FRAME_FINGERS = [2, 3, 4, 5, 6, 7, 8];
 
 // 인식이 너무 까다롭거나 너무 쉬우면 이 숫자들을 바꿔 보세요.
-const MIN_L_ANGLE = 40;    // 처음 만들 때 엄지와 검지가 최소 이만큼(도) 벌어져야 함
-const KEEP_L_ANGLE = 30;   // 이미 만든 네모를 유지할 때는 조금 덜 벌어져도 됨
-const MAX_L_ANGLE = 145;
-const CLOSE_GAP = 1.0;     // 두 손이 이보다 가까우면 ㄱ, ㄴ이 아니어도 인정 (손바닥 크기의 배수)
-const MIN_SIDE = 0.45;     // 네모 한 변의 최소 길이 (손바닥 크기의 배수)
+// 길이는 모두 손바닥 크기의 배수라서, 웹캠과의 거리가 달라도 똑같이 적용됩니다.
+const MIN_SPREAD = 0.55;   // 처음 만들 때 엄지 끝과 검지 끝이 최소 이만큼 떨어져야 함
+const KEEP_SPREAD = 0.4;   // 이미 만든 네모를 유지할 때는 조금 덜 벌려도 됨
+const MIN_INDEX = 0.4;     // 검지가 이보다 짧게 보이면 주먹으로 봄
+const CLOSE_GAP = 1.0;     // 두 손이 이보다 가까우면 방향을 덜 따짐
+const MIN_SIDE = 0.45;     // 네모 한 변의 최소 길이
+const MAX_TILT = 40 * Math.PI / 180;  // 네모가 기울어질 수 있는 최대 각도
 
 const sub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y });
 const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
@@ -28,34 +30,23 @@ function unit(v) {
   return { x: v.x / length, y: v.y / length };
 }
 
-// 엄지와 검지가 ㄱ, ㄴ 모양으로 벌어졌는지 판단합니다.
-// 길이가 1인 두 방향의 내적은 cos(각도)이므로, acos로 되돌려 각도를 구합니다.
-function isLShape(thumb, index, minAngle) {
-  // 계산 오차로 1을 살짝 넘으면 acos가 NaN이 되므로 -1~1로 제한합니다.
-  const cos = Math.max(-1, Math.min(1, dot(thumb, index)));
-  const angle = Math.acos(cos) * 180 / Math.PI;
-  return angle >= minAngle && angle <= MAX_L_ANGLE;
-}
-
-// 한 손이 ㄱ, ㄴ 모양인지 확인하고, 맞으면 필요한 정보를 뽑습니다.
-function readL(hand, minAngle) {
-  const thumb = unit(sub(hand[THUMB_TIP], hand[THUMB_BASE]));
-  const index = unit(sub(hand[INDEX_TIP], hand[INDEX_BASE]));
-  if (!isLShape(thumb, index, minAngle)) return null;
-
+// 한 손의 엄지와 검지가 벌어져 있는지 확인하고, 맞으면 필요한 정보를 뽑습니다.
+function readHand(hand, minSpread) {
   const palm = Math.max(
     dist(hand[WRIST], hand[MIDDLE_BASE]),
     dist(hand[INDEX_BASE], hand[PINKY_BASE]),
   );
-  // 굽힌 검지는 뿌리에서 끝까지의 거리가 짧아집니다.
-  if (dist(hand[INDEX_BASE], hand[INDEX_TIP]) < palm * 0.5) return null;
+  if (dist(hand[INDEX_BASE], hand[INDEX_TIP]) < palm * MIN_INDEX) return null;
+  if (dist(hand[THUMB_TIP], hand[INDEX_TIP]) < palm * minSpread) return null;
 
+  const corner = mid(hand[THUMB_BASE], hand[INDEX_BASE]);
   return {
-    thumb,
-    index,
     palm,
-    corner: mid(hand[THUMB_BASE], hand[INDEX_BASE]),
-    opening: unit({ x: thumb.x + index.x, y: thumb.y + index.y }),
+    corner,
+    thumb: unit(sub(hand[THUMB_TIP], hand[THUMB_BASE])),
+    index: unit(sub(hand[INDEX_TIP], hand[INDEX_BASE])),
+    // 엄지와 검지 사이가 열린 방향: 손가락 뿌리에서 두 손끝의 가운데로
+    opening: unit(sub(mid(hand[THUMB_TIP], hand[INDEX_TIP]), corner)),
     tips: [hand[THUMB_TIP], hand[INDEX_TIP]],
     fingers: FRAME_FINGERS.map((i) => hand[i]),
   };
@@ -69,39 +60,62 @@ function gapBetween(a, b) {
   return smallest;
 }
 
-// 손가락의 방향을 평균 내어 네모의 기울기(-45~45도)를 구합니다.
-// 각도에 4를 곱하면 가로 손가락과 세로 손가락이 같은 방향으로 취급됩니다.
-// 엄지는 90도까지 벌리기 어려워 비스듬하므로 검지를 3배 더 믿습니다.
-function tiltOf(hands) {
+// 여러 방향의 평균 기울기(-45~45도, 라디안)를 구합니다. 목록은 [방향, 비중]입니다.
+// 각도에 4를 곱하면 가로 방향과 세로 방향이 같은 방향으로 취급됩니다.
+function averageTilt(directions) {
   let x = 0;
   let y = 0;
-  for (const { thumb, index } of hands) {
-    for (const [d, weight] of [[thumb, 1], [index, 3]]) {
-      const angle = Math.atan2(d.y, d.x) * 4;
-      x += Math.cos(angle) * weight;
-      y += Math.sin(angle) * weight;
-    }
+  for (const [d, weight] of directions) {
+    const angle = Math.atan2(d.y, d.x) * 4;
+    x += Math.cos(angle) * weight;
+    y += Math.sin(angle) * weight;
   }
   return Math.atan2(y, x) / 4;
 }
 
-// hands: 손마다 관절 21개가 든 배열, wasFramed: 직전에 네모가 있었는지
-// 네모를 찾으면 꼭짓점 4개를, 아니면 null을 돌려줍니다.
-export function findFrame(hands, wasFramed = false) {
+function tiltOf(a, b, previousTilt) {
+  // ㄱ, ㄴ 모양 손: 손가락이 네모의 변과 나란합니다.
+  // 엄지는 90도까지 벌리기 어려워 비스듬하므로 검지를 3배 더 믿습니다.
+  const byFingers = averageTilt([[a.thumb, 1], [a.index, 3], [b.thumb, 1], [b.index, 3]]);
+  // < > 모양 손: 손가락은 비스듬하고, 열린 방향이 네모의 변과 나란합니다.
+  const byOpening = averageTilt([[a.opening, 1], [b.opening, 1]]);
+
+  const candidates = [byFingers, byOpening];
+
+  // 거울처럼 나란히 든 두 손: 열린 방향을 더하면 좌우는 상쇄되고 위쪽만 남습니다.
+  const together = { x: a.opening.x + b.opening.x, y: a.opening.y + b.opening.y };
+  if (Math.hypot(together.x, together.y) > 0.5) candidates.push(averageTilt([[together, 1]]));
+
+  // 이미 만든 네모가 있으면 그 기울기에 가장 가까운 후보를 골라 갑자기 돌아가지 않게 하고,
+  // 처음 만드는 네모는 가장 덜 기울어진 후보를 고릅니다.
+  const allowed = candidates.filter((tilt) => Math.abs(tilt) < MAX_TILT);
+  const [pool, goal] = previousTilt !== null && allowed.length
+    ? [allowed, previousTilt]
+    : [candidates, 0];
+  return pool.reduce((best, tilt) => (
+    Math.abs(tilt - goal) < Math.abs(best - goal) ? tilt : best
+  ));
+}
+
+// hands: 손마다 관절 21개가 든 배열
+// previousTilt: 직전에 네모가 있었다면 그 기울기, 없었다면 null
+// 네모를 찾으면 { corners: 꼭짓점 4개, tilt: 기울기 }를, 아니면 null을 돌려줍니다.
+export function findFrame(hands, previousTilt = null) {
   if (hands.length !== 2) return null;
-  const minAngle = wasFramed ? KEEP_L_ANGLE : MIN_L_ANGLE;
-  const a = readL(hands[0], minAngle);
-  const b = readL(hands[1], minAngle);
+  const wasFramed = previousTilt !== null;
+  const minSpread = wasFramed ? KEEP_SPREAD : MIN_SPREAD;
+  const a = readHand(hands[0], minSpread);
+  const b = readHand(hands[1], minSpread);
   if (!a || !b) return null;
 
   const palm = (a.palm + b.palm) / 2;
 
-  // ㄱ과 ㄴ처럼 서로 마주 보고 열린 손은 아무리 떨어져 있어도 괜찮습니다.
-  // 그 밖의 모양(양손을 나란히 든 모양 등)은 손끝이 가까울 때만 인정합니다.
-  const facing = dot(a.opening, b.opening) < (wasFramed ? -0.3 : -0.5);
+  // 두 손이 나란히 같은 쪽을 향하면 그냥 손을 든 것일 수 있어 제외합니다.
+  // 내적이 -1이면 정반대 방향, 0이면 직각, 1이면 같은 방향입니다.
+  const facing = dot(a.opening, b.opening) < (wasFramed ? 0.65 : 0.5);
   if (!facing && gapBetween(a, b) > palm * CLOSE_GAP) return null;
 
-  const tilt = tiltOf([a, b]);
+  const tilt = tiltOf(a, b, previousTilt);
   const right = { x: Math.cos(tilt), y: Math.sin(tilt) };
   const down = { x: -right.y, y: right.x };
 
@@ -120,18 +134,19 @@ export function findFrame(hands, wasFramed = false) {
     y: right.y * u + down.y * v,
   });
 
-  // 두 손의 ㄴ 모양이 모두 네모 안쪽을 향해 열려 있어야 합니다.
+  // 두 손의 엄지와 검지가 모두 네모 안쪽을 향해 열려 있어야 합니다.
   const center = at(left + width / 2, top + height / 2);
   for (const hand of [a, b]) {
     if (dot(hand.opening, unit(sub(center, hand.corner))) < 0.4) return null;
   }
 
-  return [
+  const corners = [
     at(left, top),
     at(left + width, top),
     at(left + width, top + height),
     at(left, top + height),
   ];
+  return { corners, tilt };
 }
 
 // 네모가 45도 넘게 기울면 "첫 번째 꼭짓점"이 바뀝니다.
@@ -157,15 +172,17 @@ export class FrameTracker {
     this.opacity = 0;     // 0(안 보임) ~ 1(보임)
     this.active = false;  // 지금 네모가 만들어져 있는지
     this.target = null;
+    this.tilt = 0;
     this.seenCount = 0;
     this.lastSeen = 0;
   }
 
   // 손 인식 결과가 새로 나올 때마다 부릅니다. now는 밀리초입니다.
   observe(hands, now) {
-    const found = findFrame(hands, this.active);
+    const found = findFrame(hands, this.active ? this.tilt : null);
     if (found) {
-      this.target = this.corners ? matchOrder(found, this.corners) : found;
+      this.target = this.corners ? matchOrder(found.corners, this.corners) : found.corners;
+      this.tilt = found.tilt;
       this.lastSeen = now;
       this.seenCount++;
       // 우연히 한 번 스친 모양은 무시하고, 3번 연속 보여야 네모로 인정합니다.
