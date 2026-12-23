@@ -1,4 +1,5 @@
 import { FrameTracker } from './frame.js';
+import { Snow } from './snow.js';
 
 const VISION_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0';
 const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
@@ -12,6 +13,7 @@ const startButton = document.querySelector('#start');
 const statusText = document.querySelector('#status');
 
 const tracker = new FrameTracker();
+const snow = new Snow();
 let landmarker = null;
 let hands = [];
 let showHands = true;     // D 키로 손 점과 속도 표시를 켜고 끕니다.
@@ -127,7 +129,9 @@ function loop(now) {
     tracker.observe(hands, now);
   }
   // 탭을 바꿨다 돌아오면 elapsed가 아주 커지므로 제한합니다.
-  tracker.update(Math.min(elapsed, 100));
+  const dt = Math.min(elapsed, 100);
+  tracker.update(dt);
+  snow.update(dt);
 
   drawVideo(area);
   if (showHands) drawHands();
@@ -163,8 +167,21 @@ function drawFrame() {
 
   ctx.save();
   ctx.globalAlpha = tracker.opacity;
-  ctx.fillStyle = 'rgb(150 205 255 / 22%)';
+
+  // 네모 모양으로 오려 낸 안쪽에만 겨울을 그립니다.
+  ctx.save();
+  ctx.clip(path);
+  ctx.fillStyle = 'rgb(28 58 98 / 42%)';   // 차가운 색을 깔아 흰 눈이 잘 보이게
   ctx.fill(path);
+  const xs = tracker.corners.map((p) => p.x);
+  const ys = tracker.corners.map((p) => p.y);
+  snow.draw(ctx, canvas.width, canvas.height, {
+    left: Math.min(...xs),
+    right: Math.max(...xs),
+    top: Math.min(...ys),
+    bottom: Math.max(...ys),
+  });
+  ctx.restore();
 
   ctx.lineJoin = 'round';
   // 넓고 흐린 선 위에 가는 선을 겹쳐 빛나는 느낌을 냅니다.
