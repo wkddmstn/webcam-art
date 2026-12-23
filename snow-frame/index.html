@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>다른 계절</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <video id="webcam" autoplay playsinline muted></video>
+  <canvas id="stage"></canvas>
+
+  <p id="status" role="status" hidden></p>
+
+  <main id="intro">
+    <svg class="guide" viewBox="0 0 200 140" aria-hidden="true">
+      <path d="M30 20 V120 H150" />
+      <path d="M170 120 V20 H50" />
+    </svg>
+    <h1>다른 계절</h1>
+    <p id="message">양손의 엄지와 검지를 ㄴ, ㄱ 모양으로 펴서 네모를 만들어 보세요.</p>
+    <button id="start" type="button">웹캠 켜기</button>
+    <p class="privacy">웹캠 영상은 이 컴퓨터 안에서만 처리돼요.</p>
+  </main>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>
