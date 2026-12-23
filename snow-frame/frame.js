@@ -28,16 +28,13 @@ function unit(v) {
   return { x: v.x / length, y: v.y / length };
 }
 
-// [직접 짜보기] 엄지와 검지가 ㄱ, ㄴ 모양으로 벌어졌는지 판단합니다.
-//
-// thumb, index: 엄지와 검지가 가리키는 방향 { x, y }. 둘 다 길이가 1입니다.
-// minAngle: 최소 각도(도). 최대 각도는 위에 있는 MAX_L_ANGLE입니다.
-// 돌려줄 값: 두 방향 사이의 각도가 최소와 최대 사이면 true, 아니면 false
-export function isLShape(thumb, index, minAngle) {
-  // 1. dot(thumb, index)로 두 방향의 내적을 구합니다. 길이가 1이라 이 값이 cos(각도)입니다.
-  // 2. Math.acos로 각도를 구합니다. 결과가 라디안이니 도로 바꿉니다.
-  // 3. 각도가 minAngle 이상, MAX_L_ANGLE 이하인지 돌려줍니다.
-  return false;
+// 엄지와 검지가 ㄱ, ㄴ 모양으로 벌어졌는지 판단합니다.
+// 길이가 1인 두 방향의 내적은 cos(각도)이므로, acos로 되돌려 각도를 구합니다.
+function isLShape(thumb, index, minAngle) {
+  // 계산 오차로 1을 살짝 넘으면 acos가 NaN이 되므로 -1~1로 제한합니다.
+  const cos = Math.max(-1, Math.min(1, dot(thumb, index)));
+  const angle = Math.acos(cos) * 180 / Math.PI;
+  return angle >= minAngle && angle <= MAX_L_ANGLE;
 }
 
 // 한 손이 ㄱ, ㄴ 모양인지 확인하고, 맞으면 필요한 정보를 뽑습니다.
