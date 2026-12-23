@@ -1,5 +1,7 @@
-import { FrameTracker } from './frame.js';
+import { centerOf, drawBorder, drawMirrored, drawWinter, shortSide } from './look.js';
+import { Photos } from './photos.js';
 import { Snow } from './snow.js';
+import { Studio } from './studio.js';
 
 const VISION_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0';
 const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
@@ -12,11 +14,16 @@ const message = document.querySelector('#message');
 const startButton = document.querySelector('#start');
 const statusText = document.querySelector('#status');
 
-const tracker = new FrameTracker();
 const snow = new Snow();
+const photos = new Photos();
+const studio = new Studio({
+  onShoot: (corners) => photos.shoot(video, snow, corners, Math.max(1, view.scale)),
+  onDiscard: () => photos.discardLast(),
+});
 let landmarker = null;
 let hands = [];
-let showHands = true;     // D 키로 손 점과 속도 표시를 켜고 끕니다.
+let view = { x: 0, y: 0, scale: 1 };
+let showHands = false;    // D 키로 손 점과 속도 표시를 켜고 끕니다.
 let lastVideoTime = -1;
 let lastDraw = 0;
 let frameTime = 16;       // 화면 한 장을 그리는 데 걸리는 평균 시간(밀리초)
@@ -100,12 +107,14 @@ function fitCanvas() {
   canvas.height = Math.round(window.innerHeight * ratio);
 }
 
-// 영상이 화면을 빈틈없이 채우도록 크기와 위치를 정합니다.
-function videoArea() {
+// 영상이 화면을 빈틈없이 채우도록 확대 배율과 위치를 정합니다.
+function fitVideo() {
   const scale = Math.max(canvas.width / video.videoWidth, canvas.height / video.videoHeight);
-  const width = video.videoWidth * scale;
-  const height = video.videoHeight * scale;
-  return { x: (canvas.width - width) / 2, y: (canvas.height - height) / 2, width, height };
+  view = {
+    scale,
+    x: (canvas.width - video.videoWidth * scale) / 2,
+    y: (canvas.height - video.videoHeight * scale) / 2,
+  };
 }
 
 function loop(now) {
@@ -115,92 +124,93 @@ function loop(now) {
   frameTime += (elapsed - frameTime) * 0.05;
   if (video.readyState < 2) return;
 
-  const area = videoArea();
-
   // 웹캠에 새 장면이 들어왔을 때만 손을 찾습니다.
   if (video.currentTime !== lastVideoTime) {
     lastVideoTime = video.currentTime;
     const result = landmarker.detectForVideo(video, now);
-    // 0~1로 나오는 좌표를 거울처럼 뒤집어 화면 좌표로 바꿉니다.
+    // 0~1로 나오는 좌표를 거울처럼 뒤집어 영상 픽셀 좌표로 바꿉니다.
     hands = result.landmarks.map((hand) => hand.map((p) => ({
-      x: area.x + (1 - p.x) * area.width,
-      y: area.y + p.y * area.height,
+      x: (1 - p.x) * video.videoWidth,
+      y: p.y * video.videoHeight,
     })));
-    tracker.observe(hands, now);
+    studio.observe(hands, result.worldLandmarks, now);
   }
   // 탭을 바꿨다 돌아오면 elapsed가 아주 커지므로 제한합니다.
   const dt = Math.min(elapsed, 100);
-  tracker.update(dt);
   snow.update(dt);
+  photos.update(dt);
+  studio.update(dt, now);
 
-  drawVideo(area);
-  if (showHands) drawHands();
-  drawFrame();
-  showStatus();
+  draw(now);
+  showStatus(now);
 }
 
-function drawVideo(area) {
+function draw(now) {
+  // 여기서부터는 영상 픽셀 좌표로 그리면 화면에 맞게 확대됩니다.
+  fitVideo();
+  ctx.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
+
+  const { corners, opacity } = studio.tracker;
+  drawMirrored(ctx, video);
+  if (corners) {
+    // 네모 바깥을 살짝 어둡게 해서 안쪽이 돋보이게 합니다.
+    ctx.fillStyle = `rgb(10 14 24 / ${28 * opacity}%)`;
+    ctx.fillRect(0, 0, video.videoWidth, video.videoHeight);
+  }
+  photos.draw(ctx);
+  if (corners) {
+    ctx.globalAlpha = opacity;
+    drawWinter(ctx, video, snow, corners);
+    drawBorder(ctx, corners, studio.state === 'live' ? 0 : 1);
+    ctx.globalAlpha = 1;
+    drawCountdown(corners, studio.secondsLeft(now));
+  }
+  if (showHands) drawHands();
+}
+
+function drawCountdown(corners, seconds) {
+  if (seconds <= 0) return;
+  const center = centerOf(corners);
+  const fresh = seconds % 1;   // 숫자가 막 바뀌었을 때 1에 가깝고 점점 0이 됩니다.
   ctx.save();
-  ctx.translate(canvas.width, 0);
-  ctx.scale(-1, 1);
-  ctx.drawImage(video, area.x, area.y, area.width, area.height);
+  ctx.translate(center.x, center.y);
+  ctx.scale(0.85 + 0.25 * fresh, 0.85 + 0.25 * fresh);
+  ctx.globalAlpha = 0.35 + 0.65 * fresh;
+  ctx.fillStyle = '#fff';
+  ctx.shadowColor = 'rgb(20 50 100 / 80%)';
+  ctx.shadowBlur = 20;
+  ctx.font = `700 ${shortSide(corners) * 0.5}px "Pretendard", "Malgun Gothic", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(Math.ceil(seconds), 0, 0);
   ctx.restore();
 }
 
 function drawHands() {
   ctx.fillStyle = 'rgb(255 255 255 / 80%)';
-  const radius = canvas.height * 0.004;
   for (const hand of hands) {
     for (const p of hand) {
       ctx.beginPath();
-      ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, video.videoHeight * 0.004, 0, Math.PI * 2);
       ctx.fill();
     }
   }
 }
 
-function drawFrame() {
-  if (!tracker.corners) return;
-  const path = new Path2D();
-  tracker.corners.forEach((p, i) => (i ? path.lineTo(p.x, p.y) : path.moveTo(p.x, p.y)));
-  path.closePath();
-
-  ctx.save();
-  ctx.globalAlpha = tracker.opacity;
-
-  // 네모 모양으로 오려 낸 안쪽에만 겨울을 그립니다.
-  ctx.save();
-  ctx.clip(path);
-  ctx.fillStyle = 'rgb(28 58 98 / 42%)';   // 차가운 색을 깔아 흰 눈이 잘 보이게
-  ctx.fill(path);
-  const xs = tracker.corners.map((p) => p.x);
-  const ys = tracker.corners.map((p) => p.y);
-  snow.draw(ctx, canvas.width, canvas.height, {
-    left: Math.min(...xs),
-    right: Math.max(...xs),
-    top: Math.min(...ys),
-    bottom: Math.max(...ys),
-  });
-  ctx.restore();
-
-  ctx.lineJoin = 'round';
-  // 넓고 흐린 선 위에 가는 선을 겹쳐 빛나는 느낌을 냅니다.
-  const thin = canvas.height * 0.005;
-  ctx.strokeStyle = 'rgb(150 215 255 / 25%)';
-  ctx.lineWidth = thin * 4;
-  ctx.stroke(path);
-  ctx.strokeStyle = '#f2faff';
-  ctx.lineWidth = thin;
-  ctx.stroke(path);
-  ctx.restore();
-}
-
-function showStatus() {
-  let text;
-  if (tracker.active) text = '네모를 찾았어요!';
-  else if (hands.length === 2) text = '양손의 엄지와 검지를 벌려 서로 마주 보게 해 주세요';
-  else if (hands.length === 1) text = '한 손이 보여요. 다른 손도 보여 주세요';
-  else text = '두 손을 화면에 보여 주세요';
+function showStatus(now) {
+  let text = guide(now);
   if (showHands) text += ` · 초당 ${Math.round(1000 / frameTime)}장`;
   if (statusText.textContent !== text) statusText.textContent = text;
+}
+
+function guide(now) {
+  switch (studio.state) {
+    case 'closing': return '이제 손을 펴 주세요';
+    case 'locked': return '네모를 고정했어요. 주먹을 한 번 더 쥐었다 펴면 3초 뒤에 찍어요';
+    case 'countdown': return `${Math.ceil(studio.secondsLeft(now))}초 뒤에 찍어요`;
+  }
+  if (studio.tracker.active) return '주먹을 쥐었다 펴면 네모가 고정돼요';
+  if (photos.count) return '찰칵! 마음에 안 들면 한 손을 오른쪽에서 왼쪽으로 휙 넘겨 주세요';
+  if (hands.length) return '양손의 엄지와 검지를 벌려 서로 마주 보게 해 주세요';
+  return '두 손을 화면에 보여 주세요';
 }

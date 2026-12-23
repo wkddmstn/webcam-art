@@ -18,6 +18,9 @@ const KEEP_SPREAD = 0.4;   // 이미 만든 네모를 유지할 때는 조금 �
 const MIN_INDEX = 0.4;     // 검지가 이보다 짧게 보이면 주먹으로 봄
 const CLOSE_GAP = 1.0;     // 두 손이 이보다 가까우면 방향을 덜 따짐
 const MIN_SIDE = 0.45;     // 네모 한 변의 최소 길이
+const KEEP_TIME = 500;     // 인식이 끊겨도 네모를 유지하는 시간(밀리초)
+const FREEZE_REWIND = 450; // 고정할 때 되돌아갈 시간(밀리초)
+const FREEZE_WINDOW = 1200; // 네모가 사라진 뒤에도 고정할 수 있는 시간(밀리초)
 const MAX_TILT = 40 * Math.PI / 180;  // 네모가 기울어질 수 있는 최대 각도
 
 const sub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y });
@@ -175,6 +178,7 @@ export class FrameTracker {
     this.tilt = 0;
     this.seenCount = 0;
     this.lastSeen = 0;
+    this.history = [];    // 최근 1초 동안 인식한 네모들
   }
 
   // 손 인식 결과가 새로 나올 때마다 부릅니다. now는 밀리초입니다.
@@ -184,13 +188,38 @@ export class FrameTracker {
       this.target = this.corners ? matchOrder(found.corners, this.corners) : found.corners;
       this.tilt = found.tilt;
       this.lastSeen = now;
+      this.history = this.history.filter((past) => now - past.time < 1000);
+      this.history.push({ time: now, corners: this.target });
       this.seenCount++;
       // 우연히 한 번 스친 모양은 무시하고, 3번 연속 보여야 네모로 인정합니다.
       if (this.seenCount >= 3) this.active = true;
     } else {
       this.seenCount = 0;
-      if (now - this.lastSeen > 300) this.active = false;
+      if (now - this.lastSeen > KEEP_TIME) this.active = false;
     }
+  }
+
+  // 방금까지 네모가 있었으면 true. 주먹을 천천히 쥐어 네모가 먼저 사라져도 고정할 수 있게 합니다.
+  canFreeze(now) {
+    return this.history.length >= 3 && now - this.lastSeen < FREEZE_WINDOW;
+  }
+
+  // 지금 네모를 그 자리에 고정합니다. 주먹을 쥐는 동안 손가락이 오므라들며
+  // 네모가 찌그러지므로, 조금 전(FREEZE_REWIND)의 온전한 네모로 되돌립니다.
+  freeze(now) {
+    const before = this.history.findLast((past) => now - past.time >= FREEZE_REWIND);
+    const past = before ?? this.history[0];
+    this.target = matchOrder(past.corners, this.corners ?? past.corners);
+    this.active = true;
+  }
+
+  // 네모를 서서히 사라지게 하지 않고 바로 지웁니다.
+  clear() {
+    this.active = false;
+    this.corners = null;
+    this.opacity = 0;
+    this.seenCount = 0;
+    this.history = [];
   }
 
   // 화면을 그릴 때마다 부릅니다. dt는 지난 화면 이후 흐른 시간(밀리초)입니다.
