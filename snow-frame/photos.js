@@ -1,6 +1,6 @@
 // 찍은 사진을 쌓아 두고, 그리고, 날려 보내는 파일입니다.
 
-import { boundsOf, centerOf, drawBorder, drawPaper, drawWinter, shortSide } from './look.js';
+import { boundsOf, boxOf, pathOf } from './look.js';
 import { makeCanvas } from './sprites.js';
 
 const FLASH_TIME = 450;   // 찰칵 하고 하얗게 번쩍이는 시간(밀리초)
@@ -11,26 +11,31 @@ export class Photos {
     this.list = [];   // 뒤에 있을수록 나중에 찍은 사진이고 위에 그려집니다.
   }
 
-  // 네모 안의 모습을 별도의 캔버스에 그려 멈춘 사진으로 남깁니다.
+  // paint(ctx)가 그려 주는 네모 안의 모습을 별도의 캔버스에 담아 멈춘 사진으로 남깁니다.
   // scale은 화면이 영상보다 몇 배 큰지입니다. 그만큼 선명하게 찍습니다.
-  shoot(video, snow, corners, scale) {
-    const margin = shortSide(corners) * 0.05;
-    const pad = margin * 4;   // 테두리와 그림자가 들어갈 자리
-    const box = boundsOf(corners);
-    const x = box.left - pad;
-    const y = box.top - pad;
-    const width = box.right - box.left + pad * 2;
-    const height = box.bottom - box.top + pad * 2;
+  shoot(corners, scale, paint) {
+    const box = boxOf(corners);
+    const pad = Math.min(box.width, box.height) * 0.12;   // 그림자가 들어갈 자리
+    const bounds = boundsOf(corners);
+    const x = bounds.left - pad;
+    const y = bounds.top - pad;
+    const width = bounds.right - bounds.left + pad * 2;
+    const height = bounds.bottom - bounds.top + pad * 2;
 
     const image = makeCanvas(width * scale, height * scale);
     const ctx = image.getContext('2d');
     ctx.scale(scale, scale);
     ctx.translate(-x, -y);
-    drawPaper(ctx, corners, margin);
-    drawWinter(ctx, video, snow, corners);
-    drawBorder(ctx, corners);
+    ctx.save();
+    ctx.shadowColor = 'rgb(0 0 0 / 55%)';
+    ctx.shadowBlur = pad * 0.6 * scale;
+    ctx.shadowOffsetY = pad * 0.2 * scale;
+    ctx.fillStyle = '#07080b';
+    ctx.fill(pathOf(corners));
+    ctx.restore();
+    paint(ctx);
 
-    this.list.push({ image, x, y, width, height, corners, center: centerOf(corners), flash: 1, flying: null });
+    this.list.push({ image, x, y, width, height, corners, center: box.center, flash: 1, flying: null });
   }
 
   // 아직 날아가지 않은 사진 중 가장 최근 것을 날립니다.
@@ -66,9 +71,7 @@ export class Photos {
       if (photo.flash > 0) {
         ctx.globalAlpha = photo.flash;
         ctx.fillStyle = '#fff';
-        ctx.beginPath();
-        photo.corners.forEach((p) => ctx.lineTo(p.x, p.y));
-        ctx.fill();
+        ctx.fill(pathOf(photo.corners));
       }
       ctx.restore();
     }

@@ -1,3 +1,14 @@
+@font-face {
+  font-family: "Imperial Script";
+  src: url("fonts/ImperialScript.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Cormorant Garamond";
+  font-weight: 500;
+  src: url("fonts/CormorantGaramond.woff2") format("woff2");
+}
+
 * { box-sizing: border-box; margin: 0; }
 
 [hidden] { display: none !important; }

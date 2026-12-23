@@ -1,10 +1,14 @@
-import { centerOf, drawBorder, drawMirrored, drawWinter, shortSide } from './look.js';
+import { Film } from './film.js';
+import { boxOf, drawChristmas, drawLockLine, drawMirrored, loadLettering } from './look.js';
 import { Photos } from './photos.js';
 import { Snow } from './snow.js';
 import { Studio } from './studio.js';
 
 const VISION_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0';
-const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models';
+const HAND_MODEL = `${MODEL_URL}/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`;
+const FACE_MODEL = `${MODEL_URL}/face_landmarker/face_landmarker/float16/1/face_landmarker.task`;
+const FACE_EVERY = 3;     // 얼굴은 손보다 천천히 움직이므로 세 장면에 한 번만 찾습니다.
 
 const video = document.querySelector('#webcam');
 const canvas = document.querySelector('#stage');
@@ -14,13 +18,23 @@ const message = document.querySelector('#message');
 const startButton = document.querySelector('#start');
 const statusText = document.querySelector('#status');
 
+const film = new Film();
 const snow = new Snow();
 const photos = new Photos();
 const studio = new Studio({
-  onShoot: (corners) => photos.shoot(video, snow, corners, Math.max(1, view.scale)),
+  onShoot: (corners) => {
+    const now = performance.now();
+    findFaces(now);
+    photos.shoot(corners, Math.max(1, view.scale), (ctx) => {
+      drawChristmas(ctx, { video, film, snow, corners, now });
+    });
+  },
   onDiscard: () => photos.discardLast(),
 });
-let landmarker = null;
+let handFinder = null;
+let faceFinder = null;
+let sceneCount = 0;
+let lastFaceTime = 0;
 let hands = [];
 let view = { x: 0, y: 0, scale: 1 };
 let showHands = false;    // D 키로 손 점과 속도 표시를 켜고 끕니다.
@@ -41,8 +55,9 @@ async function start() {
   try {
     message.textContent = '웹캠을 켜는 중이에요. 브라우저가 물어보면 허용을 눌러 주세요.';
     await openWebcam();
-    message.textContent = '손 인식 AI를 불러오는 중이에요. 처음에는 조금 걸려요.';
-    landmarker ??= await loadLandmarker();
+    message.textContent = '손과 얼굴을 찾는 AI를 불러오는 중이에요. 처음에는 조금 걸려요.';
+    if (!handFinder) await loadFinders();
+    await loadLettering();
   } catch (error) {
     console.error(error);
     message.textContent = explain(error);
@@ -69,20 +84,33 @@ async function openWebcam() {
   await video.play();
 }
 
-async function loadLandmarker() {
-  const { FilesetResolver, HandLandmarker } = await import(`${VISION_URL}/vision_bundle.mjs`);
+async function loadFinders() {
+  const { FilesetResolver, HandLandmarker, FaceLandmarker } = await import(`${VISION_URL}/vision_bundle.mjs`);
   const files = await FilesetResolver.forVisionTasks(`${VISION_URL}/wasm`);
-  const create = (delegate) => HandLandmarker.createFromOptions(files, {
-    baseOptions: { modelAssetPath: MODEL_URL, delegate },
-    runningMode: 'VIDEO',
-    numHands: 2,
-  });
+
+  // 그래픽 카드로 먼저 시도하고, 안 되면 CPU로 실행합니다.
+  const create = async (Finder, model, options) => {
+    const load = (delegate) => Finder.createFromOptions(files, {
+      baseOptions: { modelAssetPath: model, delegate },
+      runningMode: 'VIDEO',
+      ...options,
+    });
+    try {
+      return await load('GPU');
+    } catch (error) {
+      console.warn('그래픽 카드를 쓸 수 없어 CPU로 실행합니다.', error);
+      return load('CPU');
+    }
+  };
+
+  const hand = await create(HandLandmarker, HAND_MODEL, { numHands: 2 });
   try {
-    return await create('GPU');
+    faceFinder = await create(FaceLandmarker, FACE_MODEL, { numFaces: 3 });
   } catch (error) {
-    console.warn('그래픽 카드를 쓸 수 없어 CPU로 실행합니다.', error);
-    return create('CPU');
+    // 얼굴 보정이 없어도 나머지는 즐길 수 있으므로 멈추지 않습니다.
+    console.warn('얼굴 보정 없이 실행합니다.', error);
   }
+  handFinder = hand;
 }
 
 function explain(error) {
@@ -97,7 +125,7 @@ function explain(error) {
     case 'NotReadableError':
       return '웹캠을 켤 수 없어요. Zoom처럼 웹캠을 쓰는 다른 프로그램을 끄고 다시 시도해 주세요.';
     default:
-      return '손 인식 AI를 불러오지 못했어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.';
+      return 'AI를 불러오지 못했어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.';
   }
 }
 
@@ -127,13 +155,15 @@ function loop(now) {
   // 웹캠에 새 장면이 들어왔을 때만 손을 찾습니다.
   if (video.currentTime !== lastVideoTime) {
     lastVideoTime = video.currentTime;
-    const result = landmarker.detectForVideo(video, now);
+    sceneCount++;
+    const result = handFinder.detectForVideo(video, now);
     // 0~1로 나오는 좌표를 거울처럼 뒤집어 영상 픽셀 좌표로 바꿉니다.
     hands = result.landmarks.map((hand) => hand.map((p) => ({
       x: (1 - p.x) * video.videoWidth,
       y: p.y * video.videoHeight,
     })));
     studio.observe(hands, result.worldLandmarks, now);
+    if (studio.tracker.corners && sceneCount % FACE_EVERY === 0) findFaces(now);
   }
   // 탭을 바꿨다 돌아오면 elapsed가 아주 커지므로 제한합니다.
   const dt = Math.min(elapsed, 100);
@@ -143,6 +173,18 @@ function loop(now) {
 
   draw(now);
   showStatus(now);
+}
+
+// 얼굴의 점 478개를 찾아 필름 효과에 알려 줍니다.
+function findFaces(now) {
+  // MediaPipe는 시간이 항상 커져야 해서, 같은 순간에 두 번 찾지 않습니다.
+  if (!faceFinder || now <= lastFaceTime) return;
+  lastFaceTime = now;
+  const { faceLandmarks } = faceFinder.detectForVideo(video, now);
+  film.setFaces(faceLandmarks.map((face) => face.map((p) => ({
+    x: (1 - p.x) * video.videoWidth,
+    y: p.y * video.videoHeight,
+  }))), video);
 }
 
 function draw(now) {
@@ -160,8 +202,8 @@ function draw(now) {
   photos.draw(ctx);
   if (corners) {
     ctx.globalAlpha = opacity;
-    drawWinter(ctx, video, snow, corners);
-    drawBorder(ctx, corners, studio.state === 'live' ? 0 : 1);
+    drawChristmas(ctx, { video, film, snow, corners, now });
+    if (studio.state !== 'live') drawLockLine(ctx, corners);
     ctx.globalAlpha = 1;
     drawCountdown(corners, studio.secondsLeft(now));
   }
@@ -170,16 +212,16 @@ function draw(now) {
 
 function drawCountdown(corners, seconds) {
   if (seconds <= 0) return;
-  const center = centerOf(corners);
+  const { center, width, height } = boxOf(corners);
   const fresh = seconds % 1;   // 숫자가 막 바뀌었을 때 1에 가깝고 점점 0이 됩니다.
   ctx.save();
   ctx.translate(center.x, center.y);
   ctx.scale(0.85 + 0.25 * fresh, 0.85 + 0.25 * fresh);
   ctx.globalAlpha = 0.35 + 0.65 * fresh;
   ctx.fillStyle = '#fff';
-  ctx.shadowColor = 'rgb(20 50 100 / 80%)';
+  ctx.shadowColor = 'rgb(0 0 0 / 60%)';
   ctx.shadowBlur = 20;
-  ctx.font = `700 ${shortSide(corners) * 0.5}px "Pretendard", "Malgun Gothic", sans-serif`;
+  ctx.font = `300 ${Math.min(width, height) * 0.45}px "Segoe UI", "Malgun Gothic", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(Math.ceil(seconds), 0, 0);

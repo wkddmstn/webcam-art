@@ -1,12 +1,23 @@
-// 겨울 분위기 보정과 프레임 장식을 그리는 파일입니다.
+// 네모 안의 풍경과 글씨를 그리는 파일입니다.
 // 좌표는 모두 영상 픽셀 기준이라, 화면과 사진에 똑같은 함수를 씁니다.
 
-import { makeCanvas, makeCrystal, makeFrost } from './sprites.js';
+import { makeTitle } from './sprites.js';
 
-const frost = makeFrost();
-const crystal = makeCrystal();
-const tiny = makeCanvas(48, 27);   // 뽀얀 빛 번짐을 만들 아주 작은 영상
-const tinyCtx = tiny.getContext('2d');
+const TITLE = 'Christmas';
+const ABOVE_TITLE = 'MERRY';
+const CAPTION = 'SNOW FLAKE';
+const SMALL_CAPTION = 'a quiet night, wrapped in falling snow';
+
+let title = null;
+
+// 글씨체를 다 불러온 뒤에 제목 그림을 만듭니다.
+export async function loadLettering() {
+  await Promise.all([
+    document.fonts.load('100px "Imperial Script"', TITLE),
+    document.fonts.load('500 20px "Cormorant Garamond"', CAPTION),
+  ]);
+  title = makeTitle(TITLE);
+}
 
 export function boundsOf(corners) {
   const xs = corners.map((p) => p.x);
@@ -19,21 +30,34 @@ export function boundsOf(corners) {
   };
 }
 
-export function centerOf(corners) {
+// 꼭짓점 4개를 가운데, 너비, 높이, 기울기로 바꿉니다.
+// 글씨가 눕거나 뒤집히지 않도록 가장 오른쪽을 향하는 변을 윗변으로 삼습니다.
+export function boxOf(corners) {
+  let top = 0;
+  let best = -Infinity;
+  for (let i = 0; i < 4; i++) {
+    const next = corners[(i + 1) % 4];
+    const length = Math.hypot(next.x - corners[i].x, next.y - corners[i].y) || 1;
+    const rightward = (next.x - corners[i].x) / length;
+    if (rightward > best) {
+      best = rightward;
+      top = i;
+    }
+  }
+  const [a, b, c, d] = [0, 1, 2, 3].map((i) => corners[(top + i) % 4]);
+  const across = { x: (b.x - a.x + c.x - d.x) / 2, y: (b.y - a.y + c.y - d.y) / 2 };
+  const down = { x: (d.x - a.x + c.x - b.x) / 2, y: (d.y - a.y + c.y - b.y) / 2 };
   return {
-    x: corners.reduce((sum, p) => sum + p.x, 0) / 4,
-    y: corners.reduce((sum, p) => sum + p.y, 0) / 4,
+    center: { x: (a.x + b.x + c.x + d.x) / 4, y: (a.y + b.y + c.y + d.y) / 4 },
+    width: Math.hypot(across.x, across.y),
+    height: Math.hypot(down.x, down.y),
+    angle: Math.atan2(across.y, across.x),
   };
 }
 
-export function shortSide(corners) {
-  const side = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-  return Math.min(side(corners[0], corners[1]), side(corners[1], corners[2]));
-}
-
-function pathOf(corners) {
+export function pathOf(corners) {
   const path = new Path2D();
-  corners.forEach((p, i) => (i ? path.lineTo(p.x, p.y) : path.moveTo(p.x, p.y)));
+  corners.forEach((p) => path.lineTo(p.x, p.y));
   path.closePath();
   return path;
 }
@@ -47,135 +71,65 @@ export function drawMirrored(ctx, video) {
   ctx.restore();
 }
 
-function fillWith(ctx, bounds, mode, style, alpha) {
-  const before = ctx.globalAlpha;
-  ctx.globalCompositeOperation = mode;
-  ctx.globalAlpha = before * alpha;
-  ctx.fillStyle = style;
-  ctx.fillRect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top);
-  ctx.globalAlpha = before;
-  ctx.globalCompositeOperation = 'source-over';
-}
-
-// 네모 안의 겨울: 보정한 영상, 눈, 서리
-export function drawWinter(ctx, video, snow, corners) {
-  const width = video.videoWidth;
-  const height = video.videoHeight;
-  const bounds = boundsOf(corners);
-  const center = centerOf(corners);
-  const radius = Math.hypot(bounds.right - bounds.left, bounds.bottom - bounds.top) / 2;
-  const alpha = ctx.globalAlpha;
-
+// 네모 안의 크리스마스: 필름 색감, 눈, 글씨
+export function drawChristmas(ctx, { video, film, snow, corners, now }) {
+  const box = boxOf(corners);
   ctx.save();
   ctx.clip(pathOf(corners));
+  const picture = film.render(video, box, now);
+  if (picture) ctx.drawImage(picture, 0, 0);
+  else drawMirrored(ctx, video);
+  snow.draw(ctx, video.videoWidth, video.videoHeight, boundsOf(corners), film.faces.spots);
+  drawLettering(ctx, box);
+  ctx.restore();
+}
+
+function drawLettering(ctx, box) {
+  if (!title) return;
+  const side = Math.min(box.width, box.height);
+  ctx.save();
+  ctx.translate(box.center.x, box.center.y);
+  ctx.rotate(box.angle);
   ctx.imageSmoothingQuality = 'high';
-
-  drawMirrored(ctx, video);
-
-  // 1. 뽀얗게: 48픽셀로 줄였다 늘린 흐린 영상을 겹칩니다.
-  tinyCtx.save();
-  tinyCtx.scale(tiny.width / width, tiny.height / height);
-  drawMirrored(tinyCtx, video);
-  tinyCtx.restore();
-  ctx.globalCompositeOperation = 'soft-light';
-  ctx.globalAlpha = alpha * 0.55;
-  ctx.drawImage(tiny, 0, 0, width, height);
-  ctx.globalAlpha = alpha;
-
-  // 2. 색을 빼고, 푸른빛을 입히고, 어두운 곳을 남색으로 띄웁니다.
-  fillWith(ctx, bounds, 'saturation', '#808080', 0.5);
-  fillWith(ctx, bounds, 'multiply', '#b4d0f0', 0.8);
-  fillWith(ctx, bounds, 'screen', '#1c2c4c', 0.7);
-
-  // 3. 가장자리를 어둡게 해서 가운데로 눈길을 모읍니다(비네트).
-  const vignette = ctx.createRadialGradient(center.x, center.y, radius * 0.35, center.x, center.y, radius);
-  vignette.addColorStop(0, 'rgb(16 30 60 / 0%)');
-  vignette.addColorStop(1, 'rgb(16 30 60 / 100%)');
-  fillWith(ctx, bounds, 'source-over', vignette, 0.55);
-
-  snow.draw(ctx, width, height, bounds);
-
-  // 4. 네 모서리에 서리를 뒤집어 가며 붙입니다.
-  const size = shortSide(corners) * 0.55;
-  corners.forEach((corner, i) => {
-    const next = corners[(i + 1) % 4];
-    const previous = corners[(i + 3) % 4];
-    const u = Math.hypot(next.x - corner.x, next.y - corner.y) || 1;
-    const v = Math.hypot(previous.x - corner.x, previous.y - corner.y) || 1;
-    ctx.save();
-    // 그림의 가로축과 세로축을 모서리에서 만나는 두 변에 맞춥니다.
-    ctx.transform(
-      (next.x - corner.x) / u, (next.y - corner.y) / u,
-      (previous.x - corner.x) / v, (previous.y - corner.y) / v,
-      corner.x, corner.y,
-    );
-    ctx.drawImage(frost, 0, 0, size, size);
-    ctx.restore();
-  });
-  ctx.restore();
-}
-
-// 은은하게 빛나는 두 겹 테두리와 모서리의 눈 결정
-export function drawBorder(ctx, corners, highlight = 0) {
-  const side = shortSide(corners);
-  const line = Math.max(1.5, side * 0.008);
-  const path = pathOf(corners);
-  const center = centerOf(corners);
-
-  ctx.save();
-  ctx.lineJoin = 'round';
-  ctx.strokeStyle = 'rgb(170 215 255)';
+  ctx.fillStyle = '#fff';
   const alpha = ctx.globalAlpha;
-  for (const [width, strength] of [[9, 0.12], [5, 0.2]]) {
-    ctx.globalAlpha = alpha * strength * (1 + highlight);
-    ctx.lineWidth = line * width;
-    ctx.stroke(path);
-  }
-  ctx.globalAlpha = alpha;
-  ctx.strokeStyle = '#f4faff';
-  ctx.lineWidth = line;
-  ctx.stroke(path);
 
-  // 안쪽의 가는 선: 꼭짓점을 가운데 쪽으로 대각선만큼 당깁니다.
-  const inset = side * 0.045;
-  const inner = corners.map((p, i) => {
-    const next = corners[(i + 1) % 4];
-    const previous = corners[(i + 3) % 4];
-    const u = Math.hypot(next.x - p.x, next.y - p.y) || 1;
-    const v = Math.hypot(previous.x - p.x, previous.y - p.y) || 1;
-    return {
-      x: p.x + ((next.x - p.x) / u + (previous.x - p.x) / v) * inset,
-      y: p.y + ((next.y - p.y) / u + (previous.y - p.y) / v) * inset,
-    };
-  });
-  ctx.globalAlpha = alpha * 0.7;
-  ctx.lineWidth = line * 0.45;
-  ctx.stroke(pathOf(inner));
+  // 제목은 위쪽에, 너비의 76%를 넘지 않게 놓습니다.
+  // 옆으로 아주 긴 네모에서는 가운데 있는 얼굴을 가리지 않도록 왼쪽으로 보냅니다.
+  const scale = Math.min(side * 0.2 / title.height, box.width * 0.76 / title.width);
+  const width = title.width * scale;
+  const height = title.height * scale;
+  const top = -box.height / 2 + side * 0.075;
+  const isLong = box.width > box.height * 2;
+  const x = isLong ? -box.width / 2 + side * 0.25 + width / 2 : 0;
+  ctx.save();
+  ctx.translate(x, top + height / 2);
+  ctx.rotate(-0.05);
+  ctx.drawImage(
+    title.canvas,
+    -width / 2 - title.pad * scale, -height / 2 - title.pad * scale,
+    title.canvas.width * scale, title.canvas.height * scale,
+  );
+  ctx.restore();
 
-  ctx.globalAlpha = alpha;
-  const size = side * 0.13;
-  for (const p of corners) {
-    ctx.save();
-    ctx.translate(p.x, p.y);
-    ctx.rotate(Math.atan2(p.y - center.y, p.x - center.x));
-    ctx.shadowColor = 'rgb(60 110 180 / 80%)';
-    ctx.shadowBlur = size * 0.3;
-    ctx.drawImage(crystal, -size / 2, -size / 2, size, size);
-    ctx.restore();
-  }
+  ctx.globalAlpha = alpha * 0.9;
+  drawSmall(ctx, ABOVE_TITLE, x - width * 0.47, top + height * 0.08, height * 0.13, 0.22);
+  drawSmall(ctx, CAPTION, 0, box.height / 2 - side * 0.085, side * 0.034, 0.22);
+  ctx.globalAlpha = alpha * 0.75;
+  drawSmall(ctx, SMALL_CAPTION, 0, box.height / 2 - side * 0.05, side * 0.023, 0.08);
   ctx.restore();
 }
 
-// 인화지처럼 두꺼운 흰 테두리와 그림자
-export function drawPaper(ctx, corners, margin) {
-  ctx.save();
-  ctx.lineJoin = 'miter';
-  ctx.strokeStyle = ctx.fillStyle = '#f7fafc';
-  ctx.lineWidth = margin * 2;
-  ctx.shadowColor = 'rgb(8 16 32 / 55%)';
-  ctx.shadowBlur = margin * 1.5;
-  ctx.shadowOffsetY = margin * 0.5;
-  const path = pathOf(corners);
-  ctx.stroke(path);
-  ctx.restore();
+function drawSmall(ctx, text, x, y, size, spacing) {
+  ctx.font = `500 ${size}px "Cormorant Garamond", serif`;
+  ctx.letterSpacing = `${size * spacing}px`;
+  ctx.textAlign = 'center';
+  ctx.fillText(text, x, y);
+}
+
+// 네모가 고정됐다는 것을 알려 주는 가는 선. 사진에는 찍히지 않습니다.
+export function drawLockLine(ctx, corners) {
+  ctx.strokeStyle = 'rgb(255 255 255 / 75%)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke(pathOf(corners));
 }
