@@ -2,16 +2,21 @@
 // 픽셀 수십만 개를 매번 계산해야 해서, 그래픽 카드에서 도는 작은 프로그램(셰이더)을 씁니다.
 
 import { FaceMask } from './faces.js';
+import { LUT_SIZE, lutColors } from './lut.js';
 import { makeCanvas } from './sprites.js';
 
 // 보정 세기. 0이면 꺼지고, 1이 가장 셉니다.
 const LOOK = {
-  smooth: 0.62,   // 피부결 부드럽게
-  bright: 0.55,   // 얼굴 화사하게
-  blush: 0.5,     // 볼 혈색
-  lips: 0.55,     // 입술색
-  eyes: 0.5,      // 눈 또렷하게
-  grain: 0.5,     // 필름 알갱이
+  color: 1,       // 색 변환표
+  smooth: 0.6,    // 피부결 부드럽게
+  bright: 0.22,   // 얼굴 화사하게
+  blush: 0.35,    // 볼 혈색
+  lips: 0.4,      // 입술색
+  eyes: 0.5,      // 눈동자 또렷하게
+  contour: 0.7,   // 코와 눈의 음영
+  glow: 0.7,      // 콧대와 광대의 윤광
+  liner: 0.85,    // 아이라인
+  grain: 0.3,     // 필름 알갱이
 };
 
 const VERTEX = `#version 300 es
@@ -20,12 +25,13 @@ void main() { gl_Position = vec4(spot, 0.0, 1.0); }`;
 
 const FRAGMENT = `#version 300 es
 precision highp float;
-uniform sampler2D video, mask;
+uniform sampler2D video, mask, makeup;
+uniform highp sampler3D lut;
 uniform vec2 size;          // 영상 크기(픽셀)
 uniform vec2 center, axis;  // 네모의 가운데와 가로 방향
 uniform vec2 halfSize;      // 네모 가로, 세로의 절반
 uniform float faceWidth, time;
-uniform float smoothing, bright, blush, lips, eyes, grain;
+uniform float color_, smooth_, bright, blush, lips, eyes, contour, glow, liner, grain;
 out vec4 color;
 
 // p는 거울처럼 뒤집은 화면의 픽셀 위치입니다.
@@ -56,12 +62,18 @@ vec3 smoothSkin(vec2 p, vec3 here) {
   return sum / total;
 }
 
+// 색 변환표에서 바뀔 색을 찾습니다. 표에 없는 중간 색은 그래픽 카드가 섞어 줍니다.
+vec3 recolor(vec3 c) {
+  float cells = float(textureSize(lut, 0).x);
+  return mix(c, texture(lut, c * (cells - 1.0) / cells + 0.5 / cells).rgb, color_);
+}
+
 vec3 retouch(vec2 p, vec3 c) {
   vec3 part = texture(mask, p / size).rgb;
   float skin = part.r;
   if (skin > 0.01) {
     vec3 soft = smoothSkin(p, c);
-    c = mix(c, soft, skin * smoothing);
+    c = mix(c, soft, skin * smooth_);
     // 어두운 곳을 더 많이 밝혀 그늘을 걷어 냅니다.
     vec3 lit = pow(c, vec3(0.68));
     // 노란 기를 빼고 분홍빛을 살짝 더해 맑은 피부색으로 만듭니다.
@@ -70,10 +82,19 @@ vec3 retouch(vec2 p, vec3 c) {
     vec3 rosy = c * vec3(1.06, 0.84, 0.86) + vec3(0.03, 0.0, 0.01);
     c = mix(c, rosy, part.b * skin * blush);
   }
-  vec3 tint = mix(vec3(luma(c)), c, 1.25) * vec3(1.1, 0.78, 0.84);
+  vec3 tint = mix(vec3(luma(c)), c, 1.15) * vec3(1.02, 0.76, 0.8);
   c = mix(c, tint, part.g * lips);
+  // 피부가 아닌 곳(눈, 머리카락, 옷)은 흐린 영상과의 차이를 더해 또렷하게 만듭니다.
+  c += (c - blurred(p, 1.0)) * 0.5 * (1.0 - skin);
   vec3 clear = (c - 0.5) * 1.18 + 0.56;
-  return mix(c, clear, part.b * (1.0 - skin) * eyes);
+  c = mix(c, clear, part.b * (1.0 - skin) * eyes);
+
+  // 고개를 돌리면 메이크업이 머리카락으로 삐져나올 수 있어 얼굴 안에만 남깁니다.
+  float inside = clamp(skin + part.g + part.b, 0.0, 1.0);
+  vec3 line = texture(makeup, p / size).rgb * vec3(inside, inside, 1.0);
+  c = mix(c, c * vec3(0.8, 0.62, 0.6), line.r * contour);
+  c = 1.0 - (1.0 - c) * (1.0 - vec3(1.0, 0.95, 0.93) * line.g * glow * 0.42);
+  return mix(c, c * vec3(0.3, 0.22, 0.2), line.b * liner);
 }
 
 void main() {
@@ -85,19 +106,14 @@ void main() {
   if (min(edge.x, edge.y) < -side * 0.1) discard;
 
   vec3 c = retouch(p, at(p));
-  c = pow(c, vec3(0.88));   // 전체를 조금 밝게
+  c = recolor(c);
 
   // 1. 밝은 곳의 빛이 뽀얗게 번집니다.
-  vec3 glow = blurred(p, 4.0) * 0.6 + blurred(p, 5.5) * 0.4;
-  c = 1.0 - (1.0 - c) * (1.0 - glow * glow * 0.34);
+  vec3 bloom = blurred(p, 4.0) * 0.6 + blurred(p, 5.5) * 0.4;
+  c = 1.0 - (1.0 - c) * (1.0 - bloom * bloom * 0.2);
 
-  // 2. 색을 조금 빼고, 어두운 곳은 남색, 밝은 곳은 크림색으로 물들입니다.
-  float light = luma(c);
-  c = mix(vec3(light), c, 0.86);
-  // 실내 조명과 살색의 주황빛을 덜어 얼굴, 목, 손의 톤을 맞춥니다.
-  float orange = clamp((c.r - c.b) * 1.6, 0.0, 1.0);
-  c = mix(c, mix(vec3(light), c, 0.68) * vec3(1.03, 0.985, 1.04), orange * 0.8);
-  c += mix(vec3(-0.012, 0.0, 0.045), vec3(0.008, 0.002, 0.004), smoothstep(0.1, 0.75, light));
+  // 2. 어두운 곳에 남색을 살짝 섞고, 필름처럼 완전한 검정을 없앱니다.
+  c += vec3(-0.008, 0.0, 0.03) * (1.0 - smoothstep(0.05, 0.4, luma(c)));
   c = mix(c, c * c * (3.0 - 2.0 * c), 0.14);
   c = c * 0.95 + 0.02;
 
@@ -119,8 +135,8 @@ void main() {
   color = vec4(clamp(c, 0.0, 1.0), 1.0);
 }`;
 
-const UNIFORMS = ['video', 'mask', 'size', 'center', 'axis', 'halfSize', 'faceWidth', 'time',
-  'smoothing', 'bright', 'blush', 'lips', 'eyes', 'grain'];
+const UNIFORMS = ['video', 'mask', 'makeup', 'lut', 'size', 'center', 'axis', 'halfSize', 'faceWidth', 'time',
+  'color_', 'smooth_', 'bright', 'blush', 'lips', 'eyes', 'contour', 'glow', 'liner', 'grain'];
 
 export class Film {
   constructor() {
@@ -159,10 +175,28 @@ export class Film {
 
     this.videoTexture = this.makeTexture(gl.LINEAR_MIPMAP_LINEAR);
     this.maskTexture = this.makeTexture(gl.LINEAR);
+    this.makeupTexture = this.makeTexture(gl.LINEAR);
     gl.uniform1i(this.at.video, 0);
     gl.uniform1i(this.at.mask, 1);
-    gl.uniform1f(this.at.smoothing, LOOK.smooth);
-    for (const name of ['bright', 'blush', 'lips', 'eyes', 'grain']) gl.uniform1f(this.at[name], LOOK[name]);
+    gl.uniform1i(this.at.makeup, 2);
+    gl.uniform1i(this.at.lut, 3);
+    this.uploadLut();
+    // color와 smooth는 셰이더에서 이미 쓰는 이름이라 뒤에 _를 붙였습니다.
+    for (const [name, value] of Object.entries(LOOK)) gl.uniform1f(this.at[name] ?? this.at[`${name}_`], value);
+  }
+
+  // 색 변환표를 가로, 세로, 깊이가 17칸인 정육면체 그림으로 올립니다.
+  uploadLut() {
+    const { gl } = this;
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_3D, gl.createTexture());
+    for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) {
+      gl.texParameteri(gl.TEXTURE_3D, side, gl.CLAMP_TO_EDGE);
+    }
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB8, LUT_SIZE, LUT_SIZE, LUT_SIZE, 0, gl.RGB, gl.UNSIGNED_BYTE, lutColors);
   }
 
   makeTexture(shrinkFilter) {
@@ -201,6 +235,9 @@ export class Film {
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, this.maskTexture);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.faces.canvas);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, this.makeupTexture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.faces.makeup);
     }
 
     gl.uniform2f(at.size, width, height);
